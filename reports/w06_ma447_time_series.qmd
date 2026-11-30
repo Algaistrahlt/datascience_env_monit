@@ -1,0 +1,441 @@
+---
+title: "Time series analysis of my flux tower data"
+author: "Matti Allgaier"
+date: today
+format:
+  html:
+    toc: true
+    embed-resources: true
+    code-fold: true
+execute:
+  warning: false
+  message: false
+---
+
+**Source code:** <https://github.com/Algaistrahlt/datascience_env_monit>
+(report: `reports/w06_ma447_time_series.qmd`)
+
+```{r setup}
+#| include: false
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+```
+
+```{r load-data}
+#| include: false
+library(readr)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(zoo)
+library(trend)
+library(changepoint)
+
+# Halbstundendaten aus Block 4 (zwischengespeichert)
+source("scripts/read_hh.R")
+dir.create("data/processed", recursive = TRUE, showWarnings = FALSE)
+cache_file <- "data/processed/all_hh.rds"
+if (file.exists(cache_file)) {
+  all_hh <- readRDS(cache_file)
+} else {
+  zips   <- list.files("data/raw", pattern = "\\.zip$", full.names = TRUE)
+  all_hh <- bind_rows(lapply(zips, read_hh))
+  saveRDS(all_hh, cache_file)
+}
+
+# Tageswerte für alle Türme
+daily <- all_hh |>
+  mutate(date = as.Date(time)) |>
+  summarise(TA_mean = mean(TA_F),
+            TA_min  = min(TA_F),
+            TA_max  = max(TA_F),
+            GPP     = mean(GPP) * 1.0378,   # g C m⁻² d⁻¹
+            .by = c(site, date))
+
+# Hauptturm für die Analysen
+my_site <- "JP-Fhk"
+d <- daily |> filter(site == my_site)
+```
+
+## 1. Data and visualization
+
+This analysis uses daily air temperature (TA_F) and gross primary production
+(GPP) at **`r my_site`** (Fuji Hokuroku, Japan, deciduous needleleaf forest),
+aggregated from the half-hourly FLUXNET data (`r min(d$date)` to
+`r max(d$date)`, `r nrow(d)` days). Both variables are gap-filled; days with
+missing half hours are left empty.
+
+```{r vis-whole}
+#| fig-cap: "Daily mean air temperature and GPP at JP-Fhk, whole record."
+#| fig-height: 5
+d |>
+  pivot_longer(c(TA_mean, GPP), names_to = "var") |>
+  mutate(var = recode(var, TA_mean = "Air temperature (°C)",
+                           GPP     = "GPP (g C/m²/d)")) |>
+  ggplot(aes(date, value)) +
+  geom_line(linewidth = 0.2) +
+  facet_wrap(~ var, ncol = 1, scales = "free_y", strip.position = "left") +
+  labs(x = "Date", y = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(strip.placement = "outside")
+```
+
+```{r vis-year}
+#| fig-cap: "Daily min, mean and max air temperature and GPP at JP-Fhk in one year (2015)."
+#| fig-height: 5
+d |>
+  filter(format(date, "%Y") == "2015") |>
+  pivot_longer(c(TA_min, TA_mean, TA_max, GPP), names_to = "var") |>
+  mutate(panel = if_else(var == "GPP", "GPP (g C/m²/d)", "Air temperature (°C)")) |>
+  ggplot(aes(date, value, colour = var)) +
+  geom_line(linewidth = 0.4) +
+  facet_wrap(~ panel, ncol = 1, scales = "free_y", strip.position = "left") +
+  scale_colour_manual(values = c(TA_min = "steelblue", TA_mean = "black",
+                                 TA_max = "firebrick", GPP = "darkgreen"),
+                      labels = c(TA_min = "TA min", TA_mean = "TA mean",
+                                 TA_max = "TA max", GPP = "GPP")) +
+  labs(x = "Date", y = NULL, colour = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(strip.placement = "outside", legend.position = "top")
+```
+
+in principal higher tempertaures corespond to higher gpp. however the relationship is not only positive as very high tempertaures are not acociated with higher GPP. The day to day variability in temp is relevant in gpp its not. 
+
+## 2. Smoothing
+
+### Moving averages
+
+```{r smooth-ma}
+#| fig-cap: "Daily values (grey) with centred moving averages over 7, 31 and 365 days, JP-Fhk."
+#| fig-height: 5
+ma <- d |>
+  arrange(date) |>
+  mutate(across(c(TA_mean, GPP),
+                list(ma7   = ~ rollapply(.x, 7,   mean, na.rm = TRUE, fill = NA, align = "center"),
+                     ma31  = ~ rollapply(.x, 31,  mean, na.rm = TRUE, fill = NA, align = "center"),
+                     ma365 = ~ rollapply(.x, 365, mean, na.rm = TRUE, fill = NA, align = "center"))))
+
+ma |>
+  select(date, starts_with("TA_mean"), starts_with("GPP")) |>
+  pivot_longer(-date, names_to = c("var", "window"), names_pattern = "(TA_mean|GPP)_?(.*)") |>
+  mutate(window = if_else(window == "", "daily", window),
+         var    = recode(var, TA_mean = "Air temperature (°C)", GPP = "GPP (g C/m²/d)")) |>
+  ggplot(aes(date, value, colour = window, linewidth = window)) +
+  geom_line() +
+  facet_wrap(~ var, ncol = 1, scales = "free_y", strip.position = "left") +
+  scale_colour_manual(values = c(daily = "grey75", ma7 = "red", ma31 = "darkgreen", ma365 = "purple"),
+                      labels = c(daily = "daily", ma7 = "7 days", ma31 = "31 days", ma365 = "365 days")) +
+  scale_linewidth_manual(values = c(daily = 0.2, ma7 = 0.3, ma31 = 0.6, ma365 = 0.9), guide = "none") +
+  labs(x = "Date", y = NULL, colour = "Window") +
+  theme_minimal(base_size = 12) +
+  theme(strip.placement = "outside", legend.position = "top")
+```
+
+### Kernel, LOESS and smoothing spline (three years)
+
+```{r smooth-methods}
+#| fig-cap: "Daily maximum air temperature at JP-Fhk (2014–2016, grey) smoothed with kernel smoothers, LOESS and a smoothing spline."
+#| fig-height: 7
+three <- d |>
+  filter(date >= as.Date("2014-01-01"), date < as.Date("2017-01-01"), !is.na(TA_max)) |>
+  mutate(t = as.numeric(date - min(date)))
+
+k_box5  <- ksmooth(three$t, three$TA_max, "box",    bandwidth = 5,  x.points = three$t)
+k_box30 <- ksmooth(three$t, three$TA_max, "box",    bandwidth = 30, x.points = three$t)
+k_nor30 <- ksmooth(three$t, three$TA_max, "normal", bandwidth = 30, x.points = three$t)
+l_005   <- loess(TA_max ~ t, data = three, span = 0.05)
+l_010   <- loess(TA_max ~ t, data = three, span = 0.1)
+spl     <- smooth.spline(three$t, three$TA_max)
+
+smoothed <- bind_rows(
+  tibble(t = k_box5$x,  y = k_box5$y,       method = "Kernel", setting = "box, bandwidth 5"),
+  tibble(t = k_box30$x, y = k_box30$y,      method = "Kernel", setting = "box, bandwidth 30"),
+  tibble(t = k_nor30$x, y = k_nor30$y,      method = "Kernel", setting = "normal, bandwidth 30"),
+  tibble(t = three$t,   y = fitted(l_005),  method = "LOESS",  setting = "span 0.05"),
+  tibble(t = three$t,   y = fitted(l_010),  method = "LOESS",  setting = "span 0.1"),
+  tibble(t = spl$x,     y = spl$y,          method = "Spline", setting = "automatic")
+) |>
+  mutate(date = min(three$date) + t)
+
+ggplot() +
+  geom_line(data = three, aes(date, TA_max), colour = "grey75", linewidth = 0.3) +
+  geom_line(data = smoothed, aes(date, y, colour = setting), linewidth = 0.8) +
+  facet_wrap(~ method, ncol = 1) +
+  labs(x = "Date", y = "Daily max. air temperature (°C)", colour = "Setting") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top")
+```
+
+HIER DEINE BEOBACHTUNGEN: Welche Methode/Einstellung findest du für TA und GPP passend, und warum?
+
+## 3. Temporal dependence
+
+### Autocorrelation of the raw series
+
+```{r acf-raw}
+#| fig-cap: "Autocorrelation function (ACF) of daily air temperature and GPP at JP-Fhk over two years of lags."
+#| fig-height: 4
+d <- d |> arrange(date)
+par(mfrow = c(1, 2))
+acf(d$TA_mean, lag.max = 730, na.action = na.pass, main = "Air temperature")
+acf(d$GPP,     lag.max = 730, na.action = na.pass, main = "GPP")
+```
+
+### Autocorrelation of the anomalies
+
+The mean seasonal cycle (mean of each day of the year over all years) was
+subtracted to obtain daily anomalies.
+
+```{r anomalies}
+d <- d |>
+  mutate(doy = as.integer(format(date, "%j"))) |>
+  group_by(doy) |>
+  mutate(TA_anom  = TA_mean - mean(TA_mean, na.rm = TRUE),
+         GPP_anom = GPP     - mean(GPP,     na.rm = TRUE)) |>
+  ungroup()
+```
+
+```{r acf-anom}
+#| fig-cap: "ACF (top) and PACF (bottom) of the daily anomalies of air temperature and GPP at JP-Fhk."
+#| fig-height: 7
+par(mfrow = c(2, 2))
+acf(d$TA_anom,   lag.max = 60, na.action = na.pass, main = "Air temperature anomaly")
+acf(d$GPP_anom,  lag.max = 60, na.action = na.pass, main = "GPP anomaly")
+pacf(d$TA_anom,  lag.max = 30, na.action = na.pass, main = "Air temperature anomaly")
+pacf(d$GPP_anom, lag.max = 30, na.action = na.pass, main = "GPP anomaly")
+```
+
+### Cross-correlation between temperature and GPP
+
+```{r ccf}
+#| fig-cap: "Cross-correlation between daily anomalies of air temperature and GPP at JP-Fhk."
+#| fig-height: 4
+par(mfrow = c(1, 1))
+ccf(d$TA_anom, d$GPP_anom, lag.max = 30, na.action = na.pass,
+    main = "Air temperature anomaly vs. GPP anomaly")
+```
+
+HIER DEINE BEOBACHTUNGEN
+
+## 4. Decomposition and stationarity
+
+### Decomposition
+
+For the decomposition, the few missing days were filled by linear
+interpolation, because `decompose()` needs a complete series.
+
+```{r decompose-ta}
+#| fig-cap: "Decomposition of daily mean air temperature at JP-Fhk into trend, seasonal and random components."
+#| fig-height: 7
+ts_TA <- ts(na.approx(d$TA_mean, rule = 2),
+            start = c(as.integer(format(min(d$date), "%Y")), 1), frequency = 365)
+plot(decompose(ts_TA))
+```
+
+```{r decompose-gpp}
+#| fig-cap: "Decomposition of daily GPP at JP-Fhk into trend, seasonal and random components."
+#| fig-height: 7
+ts_GPP <- ts(na.approx(d$GPP, rule = 2),
+             start = c(as.integer(format(min(d$date), "%Y")), 1), frequency = 365)
+plot(decompose(ts_GPP))
+```
+
+### Annual values
+
+```{r annual}
+#| fig-cap: "Annual minimum, mean and maximum air temperature (top) and annual GPP sum (bottom) at JP-Fhk."
+#| fig-height: 6
+year <- d |>
+  mutate(yr = as.integer(format(date, "%Y"))) |>
+  summarise(TA_min  = min(TA_min,   na.rm = TRUE),
+            TA_avg  = mean(TA_mean, na.rm = TRUE),
+            TA_max  = max(TA_max,   na.rm = TRUE),
+            GPP_sum = sum(GPP),          # NA, wenn ein Tag fehlt
+            .by = yr)
+
+year |>
+  pivot_longer(-yr, names_to = "var") |>
+  mutate(panel = if_else(var == "GPP_sum", "GPP (g C/m²/yr)", "Air temperature (°C)")) |>
+  ggplot(aes(yr, value, colour = var)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~ panel, ncol = 1, scales = "free_y", strip.position = "left") +
+  scale_colour_manual(values = c(TA_min = "steelblue", TA_avg = "black",
+                                 TA_max = "firebrick", GPP_sum = "darkgreen"),
+                      labels = c(TA_min = "annual min", TA_avg = "annual mean",
+                                 TA_max = "annual max", GPP_sum = "annual GPP")) +
+  labs(x = "Year", y = NULL, colour = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(strip.placement = "outside", legend.position = "top")
+```
+
+HIER DEINE BEOBACHTUNGEN: Ist die Reihe stationär?
+
+## 5. Trend and change point tests
+
+All tests use annual values. Linear regression (lm) and the Mann-Kendall
+test (MK) with Sen's slope test for gradual trends; the Pettitt test and the
+AMOC method look for one abrupt change in the mean. Change-point years are
+the last year before the change.
+
+```{r trend-function}
+trend_tests <- function(yr, x) {
+  ok <- !is.na(x)
+  yr <- yr[ok]
+  x  <- x[ok]
+  fit  <- lm(x ~ yr)
+  mk   <- mk.test(x)
+  sen  <- sens.slope(x)
+  pt   <- pettitt.test(x)
+  amoc <- cpts(cpt.mean(x, method = "AMOC"))
+  tibble(n                    = length(x),
+         `LM slope (per year)`  = coef(fit)[["yr"]],
+         `LM p`               = summary(fit)$coefficients[2, 4],
+         `MK p`               = mk$p.value,
+         `Sen slope (per year)` = unname(sen$estimates),
+         `Pettitt year`       = yr[pt$estimate],
+         `Pettitt p`          = pt$p.value,
+         `AMOC year`          = if (length(amoc) > 0) yr[amoc] else NA_integer_)
+}
+```
+
+### JP-Fhk
+
+```{r trend-jpfhk}
+vars <- c(TA_min  = "Annual min. air temp. (°C)",
+          TA_avg  = "Annual mean air temp. (°C)",
+          TA_max  = "Annual max. air temp. (°C)",
+          GPP_sum = "Annual GPP (g C/m²/yr)")
+
+bind_rows(lapply(names(vars), function(v)
+  trend_tests(year$yr, year[[v]]) |> mutate(Variable = vars[[v]], .before = 1))) |>
+  knitr::kable(digits = 3)
+```
+
+```{r trend-plot}
+#| fig-cap: "Annual mean air temperature and annual GPP at JP-Fhk with linear trend (red), Sen's slope (green) and the Pettitt change point (dashed)."
+#| fig-height: 6
+plot_trend <- function(v) {
+  dd  <- year |> select(yr, value = all_of(v)) |> filter(!is.na(value))
+  sen <- unname(sens.slope(dd$value)$estimates)
+  sen_int <- median(dd$value - sen * dd$yr)
+  cp  <- dd$yr[pettitt.test(dd$value)$estimate]
+  ggplot(dd, aes(yr, value)) +
+    geom_line(colour = "grey50") +
+    geom_point() +
+    geom_smooth(method = "lm", se = FALSE, colour = "red", linewidth = 0.8) +
+    geom_abline(intercept = sen_int, slope = sen, colour = "darkgreen", linewidth = 0.8) +
+    geom_vline(xintercept = cp + 0.5, linetype = "dashed") +
+    labs(x = "Year", y = vars[[v]]) +
+    theme_minimal(base_size = 12)
+}
+gridExtra::grid.arrange(plot_trend("TA_avg"), plot_trend("GPP_sum"), ncol = 1)
+```
+
+### All five towers
+
+Only complete years (365 or 366 days with data) are used. The towers cover
+different periods, so the trends are not directly comparable.
+
+```{r trend-all}
+annual_all <- daily |>
+  mutate(yr = as.integer(format(date, "%Y"))) |>
+  summarise(n_days  = n(),
+            TA_avg  = mean(TA_mean),
+            GPP_sum = sum(GPP),
+            .by = c(site, yr)) |>
+  filter(n_days >= 365)
+
+bind_rows(lapply(unique(annual_all$site), function(s) {
+  a <- annual_all |> filter(site == s)
+  bind_rows(
+    trend_tests(a$yr, a$TA_avg)  |> mutate(Variable = "Annual mean air temp. (°C)"),
+    trend_tests(a$yr, a$GPP_sum) |> mutate(Variable = "Annual GPP (g C/m²/yr)")
+  ) |> mutate(Site = s, .before = 1)
+})) |>
+  select(Site, Variable, n, `Sen slope (per year)`, `MK p`, `Pettitt year`, `Pettitt p`) |>
+  arrange(Variable, Site) |>
+  knitr::kable(digits = 3)
+```
+
+HIER DEINE BEOBACHTUNGEN
+
+## 6. ARMA model
+
+ARMA models were fitted to the daily anomalies from Section 3, because the
+seasonal cycle makes the raw series non-stationary. Several orders were
+compared with the AIC (lower is better).
+
+```{r arma-select}
+cand <- list(c(1, 0, 0), c(2, 0, 0), c(3, 0, 0), c(1, 0, 1), c(2, 0, 1))
+
+fit_all <- function(x) lapply(cand, function(o) arima(x, order = o))
+fits_TA  <- fit_all(d$TA_anom)
+fits_GPP <- fit_all(d$GPP_anom)
+
+tibble(Model = sapply(cand, function(o) sprintf("ARMA(%d,%d)", o[1], o[3])),
+       `AIC air temperature` = sapply(fits_TA,  AIC),
+       `AIC GPP`             = sapply(fits_GPP, AIC)) |>
+  knitr::kable(digits = 0)
+
+best_TA  <- fits_TA[[which.min(sapply(fits_TA,  AIC))]]
+best_GPP <- fits_GPP[[which.min(sapply(fits_GPP, AIC))]]
+```
+
+Best model for air temperature: **ARMA(`r best_TA$arma[1]`,`r best_TA$arma[2]`)**;
+for GPP: **ARMA(`r best_GPP$arma[1]`,`r best_GPP$arma[2]`)**.
+
+```{r arma-resid}
+#| fig-cap: "ACF of the residuals of the best ARMA models. If the model captures the temporal dependence, the bars stay within the dashed limits."
+#| fig-height: 4
+par(mfrow = c(1, 2))
+acf(residuals(best_TA),  lag.max = 30, na.action = na.pass, main = "Residuals air temperature")
+acf(residuals(best_GPP), lag.max = 30, na.action = na.pass, main = "Residuals GPP")
+```
+
+### Stochastic simulation
+
+The fitted models were used to simulate one year of anomalies, which were
+added back to the mean seasonal cycle and compared with an observed year.
+
+```{r arma-sim}
+#| fig-cap: "Observed daily air temperature and GPP at JP-Fhk in 2015 (black) and one simulated year (red) from the ARMA model plus the mean seasonal cycle."
+#| fig-height: 5
+sim_arma <- function(fit, n = 365) {
+  co <- coef(fit)
+  arima.sim(model = list(ar = co[grepl("^ar", names(co))],
+                         ma = co[grepl("^ma", names(co))]),
+            n = n, sd = sqrt(fit$sigma2))
+}
+
+clim <- d |>
+  summarise(TA_clim  = mean(TA_mean, na.rm = TRUE),
+            GPP_clim = mean(GPP,     na.rm = TRUE), .by = doy) |>
+  filter(doy <= 365) |>
+  arrange(doy)
+
+set.seed(1)
+sim <- tibble(doy = clim$doy,
+              `Air temperature (°C)` = clim$TA_clim  + as.numeric(sim_arma(best_TA)),
+              `GPP (g C/m²/d)`       = clim$GPP_clim + as.numeric(sim_arma(best_GPP)),
+              source = "Simulated")
+
+obs <- d |>
+  filter(format(date, "%Y") == "2015", doy <= 365) |>
+  transmute(doy, `Air temperature (°C)` = TA_mean, `GPP (g C/m²/d)` = GPP,
+            source = "Observed 2015")
+
+bind_rows(obs, sim) |>
+  pivot_longer(-c(doy, source), names_to = "var") |>
+  ggplot(aes(doy, value, colour = source)) +
+  geom_line(linewidth = 0.4) +
+  facet_wrap(~ var, ncol = 1, scales = "free_y", strip.position = "left") +
+  scale_colour_manual(values = c("Observed 2015" = "black", Simulated = "red")) +
+  labs(x = "Day of year", y = NULL, colour = NULL) +
+  theme_minimal(base_size = 12) +
+  theme(strip.placement = "outside", legend.position = "top")
+```
+
+HIER DEINE BEOBACHTUNGEN: Wie gut sieht die Simulation aus? Was fehlt?
+
+## Data and citation
+
