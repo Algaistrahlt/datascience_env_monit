@@ -60,6 +60,50 @@ annual <- era |>
             VPD_max  = max(VPD_ERA),
             .groups = "drop")
 ```
+```{r sites}
+#| tbl-cap: "The five flux towers. Coordinates, elevation, mean annual temperature (MAT) and mean annual precipitation (MAP) as reported by the site teams in the FLUXNET BIF files. Aridity index (AI = mean annual precipitation / reference evapotranspiration, 1970–2000) from Global-AI v3.1 (Zomer et al., 2022), classes after UNEP (1997)."
+read_bif <- function(z) {
+  f <- grep("_BIF_", unzip(z, list = TRUE)$Name, value = TRUE)
+  read_csv(unz(z, f), col_types = cols(.default = "c")) |>
+    mutate(site = sub("^[A-Z]+_([^_]+)_.*$", "\\1", basename(z)))
+}
+
+ecosystem <- tibble(
+  site = c("BR-Ma2", "CN-Zha", "IT-Tor", "JP-Fhk", "US-UiB"),
+  Ecosystem = c("Evergreen broadleaf forest (tropical rainforest)",
+                "Wetland in a semi-arid region",
+                "Alpine grassland",
+                "Deciduous needleleaf forest (larch)",
+                "Cropland (Miscanthus)"))
+
+sites <- bind_rows(lapply(zips, read_bif)) |>
+  filter(VARIABLE %in% c("IGBP", "LOCATION_LAT", "LOCATION_LONG",
+                         "LOCATION_ELEV", "MAP", "MAT")) |>
+  select(site, VARIABLE, DATAVALUE) |>
+  pivot_wider(names_from = VARIABLE, values_from = DATAVALUE, values_fn = first) |>
+  mutate(across(c(LOCATION_LAT, LOCATION_LONG, LOCATION_ELEV, MAP, MAT), as.numeric)) |>
+  left_join(ecosystem, by = "site")
+
+# Aridity index at the tower coordinates
+ai_file <- list.files("data/external/aridity", pattern = "ai_v31_yr\\.tif$",
+                      recursive = TRUE, full.names = TRUE)
+ai  <- terra::rast(ai_file)
+pts <- terra::vect(sites, geom = c("LOCATION_LONG", "LOCATION_LAT"), crs = "EPSG:4326")
+sites$AI <- terra::extract(ai, pts)[, 2] * 0.0001
+sites <- sites |>
+  mutate(AI_class = cut(AI, breaks = c(0, 0.03, 0.2, 0.5, 0.65, Inf),
+                        labels = c("Hyper-arid", "Arid", "Semi-arid",
+                                   "Dry sub-humid", "Humid"))) |>
+  arrange(AI)
+
+sites |>
+  select(site, IGBP, Ecosystem, LOCATION_LAT, LOCATION_LONG, LOCATION_ELEV,
+         MAT, MAP, AI, AI_class) |>
+  kable(digits = 2,
+        col.names = c("Tower", "IGBP", "Ecosystem", "Latitude (°)", "Longitude (°)",
+                      "Elevation (m a.s.l.)", "MAT (°C)", "MAP (mm)",
+                      "Aridity index (–)", "Climate class"))
+```
 ## Methods
 
 ## Results
