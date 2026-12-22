@@ -29,12 +29,37 @@ library(knitr)
 **Research questions**
 
 1. Have the annual mean and annual maximum air temperature and VPD increased at all five towers between 1981 and 2025?
-2. Is the increase in VPD per degree of warming larger at towers with a more arid climate (lower aridity index)?
+2. How does the increase in VPD per degree of warming differ among the five towers, and is it larger at towers with a more arid climate (lower aridity index)?
 
 HIER: Hypothesen H1 und H2
 
 ## Sites and data
+```{r read-era5}
+zips <- list.files("data/raw", pattern = "\\.zip$", full.names = TRUE)
 
+read_era5_dd <- function(z) {
+  f <- grep("ERA5_DD", unzip(z, list = TRUE)$Name, value = TRUE)
+  read_csv(unz(z, f), na = "-9999", show_col_types = FALSE) |>
+    mutate(site = sub("^[A-Z]+_([^_]+)_.*$", "\\1", basename(z)))
+}
+
+era <- bind_rows(lapply(zips, read_era5_dd)) |>
+  mutate(date = ymd(as.character(TIMESTAMP)), year = year(date))
+
+
+```
+```{r annual}
+annual <- era |>
+  filter(year <= 2025) |>
+  group_by(site, year) |>
+  summarise(n_days   = n(),
+            n_na     = sum(is.na(TA_ERA) | is.na(VPD_ERA)),
+            TA_mean  = mean(TA_ERA),
+            TA_max   = max(TA_ERA),
+            VPD_mean = mean(VPD_ERA),
+            VPD_max  = max(VPD_ERA),
+            .groups = "drop")
+```
 ## Methods
 
 ## Results
