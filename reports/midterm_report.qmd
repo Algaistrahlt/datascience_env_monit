@@ -1,0 +1,44 @@
+---
+title: "Trends and extremes of vapour pressure deficit at five flux towers"
+author: "Matti Allgaier (ma447)"
+date: 22.12.2026
+format:
+  html:
+    toc: true
+    embed-resources: true
+    code-fold: true
+execute:
+  warning: false
+  message: false
+---
+
+**Source code:** <https://github.com/Algaistrahlt/datascience_env_monit> (report: `reports/midterm_report.qmd`)
+
+```{r setup}
+knitr::opts_knit$set(root.dir = normalizePath(".."))
+library(dplyr)
+library(readr)
+library(tidyr)
+library(lubridate)
+library(ggplot2)
+library(knitr)
+```
+
+## Introduction
+
+**Research questions**
+
+1. Have the annual mean and annual maximum air temperature and VPD increased at all five towers between 1981 and 2025?
+2. Is the increase in VPD per degree of warming larger at towers with a more arid climate (lower aridity index)?
+
+HIER: Hypothesen H1 und H2
+
+## Sites and data
+
+## Methods
+
+## Results
+
+## Discussion
+
+## References
