@@ -63,7 +63,76 @@ annual <- era |>
 ## Methods
 
 ## Results
+```{r fig-annual}
+#| fig-cap: "Annual series 1981–2025 of air temperature and vapour pressure deficit (VPD) from ERA5 at the five towers. Points: annual values; lines: LOESS smoothing (span 0.75). Maxima are the highest daily mean of each year."
+#| fig-height: 8
+#| fig-width: 9
+annual_long <- annual |>
+  select(site, year, TA_mean, TA_max, VPD_mean, VPD_max) |>
+  pivot_longer(-c(site, year), names_to = "series", values_to = "value") |>
+  mutate(series = recode(series,
+    TA_mean  = "Annual mean air temperature (°C)",
+    TA_max   = "Annual maximum air temperature (°C)",
+    VPD_mean = "Annual mean VPD (hPa)",
+    VPD_max  = "Annual maximum VPD (hPa)"))
 
+ggplot(annual_long, aes(year, value, colour = site)) +
+  geom_point(size = 0.9, alpha = 0.4) +
+  geom_smooth(method = "loess", span = 0.75, se = FALSE) +
+  facet_wrap(~ series, ncol = 2, scales = "free_y",
+             labeller = label_wrap_gen(28)) +
+  labs(x = "Year", y = NULL, colour = "Tower") +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "top")
+```
+```{r lag1}
+#| tbl-cap: "Lag-1 autocorrelation of the annual series (n = 45). Values above about 0.29 (= 1.96/√45) differ from zero at α = 0.05."
+lag1 <- annual_long |>
+  group_by(site, series) |>
+  summarise(r1 = acf(value, plot = FALSE)$acf[2], .groups = "drop") |>
+  pivot_wider(names_from = series, values_from = r1)
+kable(lag1, digits = 2)
+```
+
+```{r trend-tests}
+#| tbl-cap: "Non-stationarity tests for each annual series (1981–2025, n = 45). Trend: Mann-Kendall test (MK p) and MK test corrected for autocorrelation after Hamed & Rao (1998), with Sen's slope per decade and total change 1981–2025 (= slope × 44 years). Jump: Pettitt test with the first year of the new level and the jump size (mean after − mean before). Magnitudes in the unit of the series (°C or hPa); α = 0.05."
+trend_tests <- function(yr, x) {
+  sen <- trend::sens.slope(x)
+  mk  <- trend::mk.test(x)
+  mmk <- modifiedmk::mmkh(x)
+  pt  <- trend::pettitt.test(x)
+  k   <- pt$estimate[[1]]   # index of the last year before the jump
+  tibble(
+    `Sen slope per decade` = 10 * unname(sen$estimates),
+    `Change 1981–2025`     = 44 * unname(sen$estimates),
+    `MK p`                 = mk$p.value,
+    `MK p (Hamed-Rao)`     = unname(mmk["new P-value"]),
+    `Jump year`            = yr[k + 1],
+    `Jump size`            = mean(x[(k + 1):length(x)]) - mean(x[1:k]),
+    `Pettitt p`            = pt$p.value)
+}
+
+results <- annual_long |>
+  arrange(series, site, year) |>
+  group_by(series, site) |>
+  reframe(trend_tests(year, value))
+
+results |>
+  mutate(across(c(`MK p`, `MK p (Hamed-Rao)`, `Pettitt p`),
+                ~ format.pval(.x, digits = 2, eps = 0.001))) |>
+  kable(digits = 2, col.names = c("Series", "Tower", "Sen slope per decade",
+        "Change 1981–2025", "MK p", "MK p (Hamed-Rao)",
+        "Jump year", "Jump size", "Pettitt p"))
+```
+### Trends in temperature and VPD (RQ1)
+
+Annual mean VPD increased significantly at all five towers (MK p ≤ 0.003), by 0.11–0.55 hPa per decade (0.5–2.4 hPa over 1981–2025). Annual maximum VPD increased significantly at four towers (+1.4 to +8.3 hPa over 1981–2025). At US-UiB, the increase in annual maximum VPD was not significant with the standard MK test (p = 0.059) but significant after correcting for autocorrelation (Hamed-Rao p = 0.005).
+
+The magnitude of the VPD increase was largest at CN-Zha, followed by BR-Ma2 (annual mean: 0.55 and 0.39 hPa per decade; annual maximum: 1.88 and 1.64 hPa per decade), and smallest at JP-Fhk and IT-Tor (annual mean: 0.11 hPa per decade at both).
+
+Annual mean air temperature increased significantly at all five towers (+0.13 to +0.55 °C per decade; +0.6 to +2.4 °C over 1981–2025). Annual maximum air temperature increased significantly at all towers except US-UiB, where it showed no trend (−0.05 °C per decade, p = 0.69).
+
+The trend test and the jump test agreed for 19 of the 20 series. The only exception was the annual maximum VPD at JP-Fhk, which showed a significant trend (MK p = 0.004) but no significant jump (Pettitt p = 0.059).
 ## Discussion
 
 ## References
